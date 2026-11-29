@@ -498,7 +498,8 @@ npm run build          # type-check + production build into web/dist
 ├── docs/DESIGN.md       design decisions
 ├── scripts/             load and fault-tolerance tests
 ├── grafana/, prometheus.yml           monitoring
-├── Dockerfile           web build → jar build → JRE image
+├── deploy/jvm-small.options   JVM settings for a 512 MB / 0.1 CPU host
+├── Dockerfile           web build → jar build → AOT cache training run → JRE image
 └── docker-compose.yml   Postgres, Redis, API, workers, Prometheus, Grafana
 ```
 
@@ -535,6 +536,15 @@ Every property can be set as an environment variable using Spring's relaxed bind
 | `EMAIL_FROM` | `PulseCheck <onboarding@resend.dev>` | sender; must be on a domain verified in Resend to reach anyone but yourself |
 | `PULSECHECK_DEMO_ENABLED` | `false` | public demo: "Try the demo" gives each visitor a private sandbox for 3 hours (no emails, max 3 monitors, checks every 5 min or slower, max 20 at once) |
 | `PULSECHECK_SIGNUP_ALLOWED_EMAILS` | *(empty)* | comma-separated addresses that may sign up; empty means anyone |
+| `DATABASE_URL` | *(unset)* | `postgresql://user:password@host:port/db` as hosts like Render provide it; turned into `DB_URL`/`DB_USER`/`DB_PASSWORD` unless `DB_URL` is set |
+| `REDIS_URL` | *(unset)* | `redis://` or `rediss://` (TLS) URL, optionally with `user:password@`; overrides `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD` |
+| `RENDER_EXTERNAL_URL` | *(set by Render)* | the service's public `https://…onrender.com` address; used as `PULSECHECK_APP_BASE_URL` when that is not set |
+| `JDK_JAVA_OPTIONS` | *(unset)* | JVM options; `@/app/jvm-small.options` applies the 512 MB / 0.1 CPU settings ([deploy/jvm-small.options](deploy/jvm-small.options)) |
+
+The `prod` profile (`SPRING_PROFILES_ACTIVE=api,worker,prod`) runs the API and a worker in one process on `PORT`
+(default 10000) behind an HTTPS proxy: only `/actuator/health` (status only), no metrics or Swagger, proxy headers
+trusted from private-range peers only, always-Secure session cookie. See
+[docs/DESIGN.md](docs/DESIGN.md#production-on-one-small-instance-prod-profile).
 
 **Worker (`worker.*`)**
 

@@ -1,0 +1,11 @@
+-XX:+UseSerialGC
+-Xms64m
+-Xmx160m
+-XX:MinHeapFreeRatio=10
+-XX:MaxHeapFreeRatio=40
+-Xss512k
+-XX:MaxMetaspaceSize=128m
+-XX:ReservedCodeCacheSize=40m
+-XX:MaxDirectMemorySize=32m
+-XX:TieredStopAtLevel=1
+-XX:+ExitOnOutOfMemoryError

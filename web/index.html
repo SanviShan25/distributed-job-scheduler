@@ -30,7 +30,8 @@
       content="The PulseCheck dashboard: websites with their status, uptime and response time."
     />
     <meta name="twitter:card" content="summary_large_image" />
-    <!-- The canonical URL and og:url are set per page by the app (usePageTitle). -->
+    <!-- At runtime the server makes og:image absolute and adds the canonical link and og:url (its public
+         address + the requested path); the app updates both per page (usePageTitle). -->
   </head>
   <body>
     <div id="root"></div>
