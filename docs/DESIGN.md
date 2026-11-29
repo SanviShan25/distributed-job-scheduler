@@ -897,6 +897,10 @@ the same image runs on any host that provides the same settings.
     takes CIDRs there). They change rarely but must be kept current: a new range missing from the list means those
     visitors share limits again (it shows as a Cloudflare address in the request log). Override with
     `SERVER_TOMCAT_REMOTEIP_TRUSTED_PROXIES`; empty for a host without Cloudflare.
+  - **Confirmed live** after deploy `145a331` (Render's request log): a plain request, one with a fake
+    `X-Forwarded-For` and one with a fake `X-Real-IP` were all logged with the visitor's real address, so the per-IP
+    limits now see the real visitor behind Cloudflare and Render, and spoofed headers are ignored. A request with a
+    fake `CF-Connecting-IP` is rejected by Cloudflare at the edge (`403`) and never reaches the app.
   - Trusting Cloudflare's ranges means a request *from* a Cloudflare address may choose its client IP. Only
     Cloudflare (including its Workers) sends from those ranges, and on Render all traffic comes through it anyway.
   - Tests (`ProdProfileIntegrationTest`): client behind Cloudflare and Render (IPv4 and IPv6 edges), spoofed entries

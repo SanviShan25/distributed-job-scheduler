@@ -910,7 +910,7 @@ cookie and the closed internals (`/actuator/prometheus`, Swagger, `/v3/api-docs`
 | End-to-end tests (`E2E_BASE_URL`) | 10 of 10 passed in 59 s |
 | Lighthouse 13.6.0, home page | mobile: performance 99, accessibility 100, best practices 100, SEO 100 (LCP 2.0 s, CLS 0); desktop: 100 / 100 / 100 / 100 (LCP 0.6 s) |
 | Restart ("Restart service") | one restart; the new instance served before the old one shut down gracefully, health stayed `200` throughout (checked every 5 s); Spring started in 45 s on Render |
-| Client IP for the per-IP limits | first deploy: a Cloudflare edge (`172.68.x.x`) for everyone, because Cloudflare sits in front of Render's load balancer; fixed by trusting Cloudflare's published ranges (see the table above) |
+| Client IP for the per-IP limits | the real visitor IP behind Cloudflare and Render's load balancer (request log after deploy `145a331`: plain request, fake `X-Forwarded-For` and fake `X-Real-IP` all logged the visitor's own address); spoofed headers are ignored, and a fake `CF-Connecting-IP` is rejected by Cloudflare at the edge (`403`) before it reaches the app. The first deploy saw a Cloudflare edge (`172.68.x.x`) for everyone; fixed by trusting Cloudflare's published ranges (see the table above) |
 
 **Checking a deployment:** the end-to-end tests run against any URL with `E2E_BASE_URL`
 (`cd web && E2E_BASE_URL=https://<your-service>.onrender.com npm run e2e`).
