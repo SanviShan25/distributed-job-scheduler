@@ -1,6 +1,7 @@
 # Production on a small host: the API and the worker in ONE process, behind the host's HTTPS proxy.
 # Activate with SPRING_PROFILES_ACTIVE=api,worker,prod ("prod" last, so it overrides both).
-# Sized for Render's free web service (512 MB RAM, 0.1 CPU); the JVM flags are in render.yaml (JAVA_TOOL_OPTIONS).
+# Sized for Render's free web service (512 MB RAM, 0.1 CPU); the JVM flags are in deploy/jvm-small.options
+# (render.yaml passes them with JDK_JAVA_OPTIONS).
 #
 # Connections come from the host (see PlatformEnvironmentPostProcessor): DATABASE_URL (postgresql://…),
 # REDIS_URL (redis:// or rediss://) and RENDER_EXTERNAL_URL (public address; PULSECHECK_APP_BASE_URL overrides).
@@ -8,13 +9,28 @@
 server:
   # Render tells the app which port to bind with PORT (default 10000). Health checks use the same port.
   port: ${PORT:10000}
-  # Behind the TLS-terminating proxy: Tomcat's RemoteIpValve takes the client IP from X-Forwarded-For and the
-  # scheme from X-Forwarded-Proto, but ONLY when the TCP peer is a trusted internal proxy (Tomcat's default list:
-  # 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8 and the IPv6 equivalents). Anyone else's
-  # X-Forwarded-For is ignored, and the client IP is the right-most address not added by a trusted proxy, so a
-  # spoofed value at the start of the header changes nothing.
+  # Behind proxies: Cloudflare (CDN) -> Render's load balancer (terminates TLS) -> the app over plain HTTP.
+  # Tomcat's RemoteIpValve takes the scheme from X-Forwarded-Proto and the client IP from X-Forwarded-For, but only
+  # when the TCP peer is an internal proxy (Tomcat's default list: 10/8, 172.16/12, 192.168/16, 100.64/10,
+  # 169.254/16, 127/8 and the IPv6 equivalents), which is where Render's load balancer connects from. It reads
+  # X-Forwarded-For from the right, skipping internal and trusted proxies; the first other address is the client.
+  # Each proxy appends the address it saw, so on Render the header ends with "<client>, <Cloudflare edge>": the
+  # edge must be trusted, or every visitor behind one edge would share the per-IP rate limits. Anything a client
+  # writes into the header itself sits further left and is never reached.
   forward-headers-strategy: native
   tomcat:
+    remoteip:
+      # Cloudflare's published ranges (https://www.cloudflare.com/ips/, also https://api.cloudflare.com/client/v4/ips),
+      # copied 2026-11-29. They change rarely; compare with that page every few months, and
+      # at once when Render's log shows a Cloudflare address (e.g. 172.64-71.x.x) as "ip=" in the
+      # request log. Comma-separated CIDRs; override with SERVER_TOMCAT_REMOTEIP_TRUSTED_PROXIES (empty = none,
+      # for a host without Cloudflare in front).
+      trusted-proxies: >-
+        173.245.48.0/20, 103.21.244.0/22, 103.22.200.0/22, 103.31.4.0/22, 141.101.64.0/18, 108.162.192.0/18,
+        190.93.240.0/20, 188.114.96.0/20, 197.234.240.0/22, 198.41.128.0/17, 162.158.0.0/15, 104.16.0.0/13,
+        104.24.0.0/14, 172.64.0.0/13, 131.0.72.0/22,
+        2400:cb00::/32, 2606:4700::/32, 2803:f800::/32, 2405:b500::/32, 2405:8100::/32, 2a06:98c0::/29,
+        2c0f:f248::/32
     threads:
       max: 16
       min-spare: 2

@@ -40,8 +40,9 @@ Features: priorities, retries with exponential backoff and jitter, a dead-letter
 
 ## Try it
 
-**PulseCheck**, the website uptime monitor built on this scheduler, has a public demo: *link added after
-deployment*.
+**PulseCheck**, the website uptime monitor built on this scheduler, has a public demo:
+**https://pulsecheck-8prg.onrender.com** (Render's free plan; see [Running on free tiers](#running-on-free-tiers)).
+It is kept awake, but Render may restart it now and then; if the page doesn't answer, try again in two minutes.
 
 On the home page, **Try the demo** gives you a private demo account straight away, with no sign-up:
 
@@ -841,7 +842,7 @@ flowchart LR
 | Postgres: 1 GB, **no backups**, **expires 30 days after creation** (14-day grace, then deleted); one free database per workspace | Data is disposable; the database must be re-created monthly | The demo is designed for it: sandboxes live 3 hours, check results are kept 90 days and finished jobs 7 days, and the demo caps (20 sandboxes × 3 sites, every 5 minutes or slower: ≈ 0.2 checks/s) keep the database far below 1 GB. Schema comes from Flyway on startup. See the runbook below. |
 | No verified email domain | Resend's `onboarding@resend.dev` delivers only to the Resend account's owner | Demo mode (no emails at all in sandboxes) and `PULSECHECK_SIGNUP_ALLOWED_EMAILS` = the owner's address. |
 | Free services can't receive private-network traffic | Nothing private can scrape metrics | Prometheus, Swagger and all actuator endpoints except a status-only `/actuator/health` are off. Logs (including one line per request with the client IP) are in the Render dashboard. |
-| TLS terminated by Render's proxy | The app sees plain HTTP from the proxy | Proxy headers (`X-Forwarded-For`/`-Proto`) are trusted only from private-range peers; the client IP feeds the per-IP limits. Session cookie always `Secure`. |
+| Cloudflare and Render's load balancer in front; TLS terminated there | The app sees plain HTTP from the load balancer, and the visitor's address only in `X-Forwarded-For` | Proxy headers are used only from private-range peers (the load balancer); Cloudflare's published ranges are trusted proxies, so the client IP for the per-IP limits is the visitor's, and addresses a client writes into the header are ignored. Keep the Cloudflare list current (see `application-prod.yml`). Session cookie always `Secure`. |
 
 **Keep-awake pinger.** A free [cron-job.org](https://cron-job.org) job requests
 `https://<your-service>.onrender.com/actuator/health` every 10 minutes, so the service never reaches 15 idle minutes
@@ -896,6 +897,20 @@ builds with BuildKit limited to 2 CPUs / 8 GB like Render's Starter build tier, 
 A demo, a sign-up from a non-allowed address (`403 signup_closed`), three websites being checked, the Secure session
 cookie and the closed internals (`/actuator/prometheus`, Swagger, `/v3/api-docs` → 404; `/actuator/env` → 401;
 `/jobs` → 401 without the key) were all checked on that container.
+
+**Measured on the live demo** (https://pulsecheck-8prg.onrender.com, 2026-11-29):
+
+| Check | Result |
+|---|---|
+| Home page | `200`, 2.3 kB, ~0.45 s (from India, via Cloudflare); absolute canonical, `og:url` and `og:image` |
+| `http://` | `301` to `https://` |
+| Security headers | CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, HSTS |
+| `robots.txt`, `/api/config`, `/actuator/health` | `200`; `{"demoEnabled":true,"signupOpen":false}`; `{"status":"UP"}` |
+| Internals | `/actuator/prometheus`, `/actuator/health/db`, Swagger UI, `/v3/api-docs` → `404`; other `/actuator/*`, `/jobs`, `/schedules` → `401` |
+| End-to-end tests (`E2E_BASE_URL`) | 10 of 10 passed in 59 s |
+| Lighthouse 13.6.0, home page | mobile: performance 99, accessibility 100, best practices 100, SEO 100 (LCP 2.0 s, CLS 0); desktop: 100 / 100 / 100 / 100 (LCP 0.6 s) |
+| Restart ("Restart service") | one restart; the new instance served before the old one shut down gracefully, health stayed `200` throughout (checked every 5 s); Spring started in 45 s on Render |
+| Client IP for the per-IP limits | first deploy: a Cloudflare edge (`172.68.x.x`) for everyone, because Cloudflare sits in front of Render's load balancer; fixed by trusting Cloudflare's published ranges (see the table above) |
 
 **Checking a deployment:** the end-to-end tests run against any URL with `E2E_BASE_URL`
 (`cd web && E2E_BASE_URL=https://<your-service>.onrender.com npm run e2e`).
