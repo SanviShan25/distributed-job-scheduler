@@ -913,29 +913,72 @@ the same image runs on any host that provides the same settings.
     worker thread holds one during `BZPOPMIN`), 3 scheduler threads, worker concurrency 2, Hibernate's query plan
     cache 256.
 - **AOT cache** (JEP 483/514/515, Java 25). On 0.1 CPU a plain start took about 4 minutes, mostly class loading and
-  Spring's startup work, which is the same on every start. The Dockerfile now has a training stage: it starts the app
-  once in the production configuration against a throw-away Postgres and Redis installed only in that stage, stops
-  after the Spring context is ready (`spring.context.exit=onRefresh`) and keeps the JVM's `app.aot` (classes loaded
-  and linked, method profiles). The runtime image maps it at startup: about 2 minutes instead of 4, and less
-  metaspace (cached classes live in the mapped file). The cache only fits the exact JVM build, so the runtime base
-  image is pinned (`eclipse-temurin:25.0.5_8-jre`, used for both stages); with different JVM options (e.g. the Compose
-  stack's defaults) the JVM warns and starts without it. The jar is extracted (`-Djarmode=tools extract`), which the
-  cache needs (it records the class path) and which starts faster anyway. The training stage needs the metaspace cap
-  raised, or writing the cache runs out of space. Cost: about a minute of build time and a larger image (+170 MB).
+  Spring's startup work, which is the same on every start. The Dockerfile has a training stage: it starts the app
+  once in the production configuration against a throw-away Postgres and Redis installed only in that stage (so a
+  plain `docker build` needs no other containers), stops after the Spring context is ready
+  (`spring.context.exit=onRefresh`) and keeps the JVM's `app.aot` (classes loaded and linked, method profiles). The
+  runtime image maps it at startup: about 2 minutes instead of 4, and less metaspace (cached classes live in the
+  mapped file). The cache only fits the exact JVM build, so the runtime base image is pinned
+  (`eclipse-temurin:25.0.5_8-jre`, used for both stages); with other JVM options (e.g. the Compose stack's defaults)
+  the JVM logs why and starts without it. The jar is extracted (`-Djarmode=tools extract`), which the cache needs (it
+  records the class path) and which starts faster anyway. The training run needs the metaspace cap raised, or writing
+  the cache runs out of space.
+  - **Plan B: `AOT_CACHE=off`** (build argument, default `on`). The final stage copies `/app` from `app-${AOT_CACHE}`,
+    and BuildKit builds only the stage chosen, so `off` skips the package download and the training run entirely. The
+    JVM flag lives in `/app/aot.options` (`java @/app/aot.options …`), which is empty with `off`: pointing
+    `-XX:AOTCache` at a missing file still starts, but logs three `[error]` lines on every start. On Render an
+    environment variable `AOT_CACHE=off` is enough: Render passes a service's environment variables to the Docker
+    build as build arguments.
+  - **Measured** (2026-11-29, BuildKit in a container limited to 2 CPUs and 8 GB, i.e. Render's Starter build tier,
+    `--no-cache`): `on` 186 s (package download 97 s, in parallel with the 67 s Maven build; training run 14 s),
+    `off` 78 s. Image 873 MB vs 664 MB. Startup at 512 MB / 0.1 CPU: `on` 128 s to healthy, `off` 217 s.
+  - **Fits Render's build environment:** Hobby workspaces build on the Starter tier (2 CPU, 8 GB), builds may take
+    120 minutes and 16 GB of disk, BuildKit with multi-stage builds is used, and layers are cached between builds.
+    Render's docs don't say whether builds have internet access; they must, to pull base images and Maven/npm
+    dependencies, and the training stage needs nothing beyond that (Ubuntu's package mirror).
+  - **Health-check timing:** a new deploy has 15 minutes to pass its health checks, and the old instance serves
+    traffic until then, so either variant deploys safely. Render restarts a *running* instance that fails health
+    checks for 60 seconds; its docs don't say whether a restarting or waking instance gets a grace period while it
+    boots. With a 2-minute start that is the one open risk (a restart loop would show as repeated restarts in the
+    Events tab), checked on the live service by restarting it once.
 - **Worker id** comes from `RENDER_INSTANCE_ID` when set. A restarted instance may reuse an id anyway; the fencing
   token makes that safe (see the scheduler's design).
+
+- **The Blueprint (`render.yaml`)** creates the web service, the database and the Key Value together, all `free`
+  and in one region (internal URLs only work within a region). Choices:
+  - `autoDeployTrigger: checksPass`: a commit on `main` is deployed only after all its GitHub checks pass (Render
+    skips commits with no checks or a failed one), so the CI job's tests, image build and e2e run gate every deploy.
+  - Connection strings are wired with `fromDatabase`/`fromService` `property: connectionString` (the private-network
+    URLs); both datastores have `ipAllowList: []`, i.e. no external access at all.
+  - Key Value `maxmemoryPolicy: noeviction` instead of the default `allkeys-lru`: with LRU a full 25 MB instance
+    would silently evict sessions and queue entries; failing writes are visible and the database stays authoritative.
+  - Postgres 16, the version the tests and Compose use (Render's default is newer).
+  - `API_KEYS` with `generateValue: true`; `RESEND_API_KEY`, `EMAIL_FROM` and `PULSECHECK_SIGNUP_ALLOWED_EMAILS` with
+    `sync: false`, which Render asks for only when the Blueprint is first created (later changes go on the service's
+    Environment page). Render also passes every variable to the build as a build argument; the Dockerfile declares
+    only `AOT_CACHE`, so secrets are never used or stored at build time.
+  - Left out: `maxShutdownDelaySeconds` (the default 30 s already covers the worker's 25 s drain, and the docs don't
+    say whether the free plan accepts it) and `PULSECHECK_APP_BASE_URL` (derived from `RENDER_EXTERNAL_URL`).
+  - Validated against Render's published JSON schema (`https://render.com/schema/render.yaml.json`, 2020-12 draft):
+    no errors; a wrong `autoDeployTrigger`, `maxmemoryPolicy` or a missing Key Value `ipAllowList` are reported.
 
 Render pages used (checked 2026-11-29):
 [environment variables](https://render.com/docs/environment-variables) (`PORT` default 10000, `RENDER_EXTERNAL_URL`,
 `RENDER_INSTANCE_ID`, available at runtime in Docker services),
 [web services](https://render.com/docs/web-services) (bind `0.0.0.0:$PORT`; TLS terminated by the load balancer,
 HTTP redirected to HTTPS),
+[build pipeline](https://render.com/docs/build-pipeline) (Starter tier 2 CPU / 8 GB, 120-minute and 16 GB limits),
+[deploys](https://render.com/docs/deploys) (zero-downtime: the old instance serves until the new one is healthy),
 [free instances](https://render.com/docs/free) (0.1 CPU / 512 MB, spin-down after 15 idle minutes, restarts at any
 time, no private-network ingress, Postgres expiry, Key Value without persistence),
 [health checks](https://render.com/docs/health-checks) (2xx/3xx within 5 s; restart after 60 s of failures; 15
 minutes for a new deploy to become healthy),
-[Docker](https://render.com/docs/docker),
+[Docker](https://render.com/docs/docker) (BuildKit, multi-stage, env vars passed as build arguments),
 [Postgres connections](https://render.com/docs/postgresql-creating-connecting) (URL format, TLS),
 [Key Value](https://render.com/docs/key-value) (`redis://` internal without auth by default, `rediss://` external
 with auth; Valkey 8),
-[private network](https://render.com/docs/private-network).
+[private network](https://render.com/docs/private-network),
+[Blueprint spec](https://render.com/docs/blueprint-spec) (`autoDeployTrigger`, `fromDatabase`/`fromService`
+`connectionString`, `sync: false`, `generateValue`, `ipAllowList`, `maxmemoryPolicy`),
+[Blueprints](https://render.com/docs/infrastructure-as-code) (New → Blueprint flow, Manual Sync),
+[Valkey FAQ](https://render.com/docs/valkey-faq).
