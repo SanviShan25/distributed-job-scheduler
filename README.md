@@ -1,5 +1,13 @@
 # Distributed Job Scheduler
 
+[![CI](https://github.com/SanviShan25/distributed-job-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SanviShan25/distributed-job-scheduler/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/live_demo-pulsecheck--8prg.onrender.com-4338ca)](https://pulsecheck-8prg.onrender.com)
+
+**PulseCheck**, built on this scheduler, keeps an eye on your website and emails you the moment it goes down, and
+again when it's back up. Try it without signing up: **[pulsecheck-8prg.onrender.com](https://pulsecheck-8prg.onrender.com)**.
+
+![The PulseCheck dashboard: three websites with their status, 24-hour uptime and average response time](docs/images/dashboard.png)
+
 A distributed background-job system built with Spring Boot 4 and Java 25.
 
 - **PostgreSQL** is the source of truth for every job and schedule.
@@ -56,8 +64,6 @@ emails can only be delivered to the owner without a verified domain.
 
 **Run it locally with the demo:** set `PULSECHECK_DEMO_ENABLED=true` in `.env`, run `docker compose up --build`,
 and open http://localhost:8080.
-
-![The PulseCheck dashboard: three websites with their status, 24-hour uptime and average response time](docs/images/dashboard.png)
 
 ![A website's page: status, address, uptime over 24 hours, 7 days and 30 days, and a 24-hour response-time chart](docs/images/monitor-details.png)
 
