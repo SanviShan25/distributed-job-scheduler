@@ -1,0 +1,91 @@
+# Production on a small host: the API and the worker in ONE process, behind the host's HTTPS proxy.
+# Activate with SPRING_PROFILES_ACTIVE=api,worker,prod ("prod" last, so it overrides both).
+# Sized for Render's free web service (512 MB RAM, 0.1 CPU); the JVM flags are in render.yaml (JAVA_TOOL_OPTIONS).
+#
+# Connections come from the host (see PlatformEnvironmentPostProcessor): DATABASE_URL (postgresql://…),
+# REDIS_URL (redis:// or rediss://) and RENDER_EXTERNAL_URL (public address; PULSECHECK_APP_BASE_URL overrides).
+
+server:
+  # Render tells the app which port to bind with PORT (default 10000). Health checks use the same port.
+  port: ${PORT:10000}
+  # Behind the TLS-terminating proxy: Tomcat's RemoteIpValve takes the client IP from X-Forwarded-For and the
+  # scheme from X-Forwarded-Proto, but ONLY when the TCP peer is a trusted internal proxy (Tomcat's default list:
+  # 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, 127/8 and the IPv6 equivalents). Anyone else's
+  # X-Forwarded-For is ignored, and the client IP is the right-most address not added by a trusted proxy, so a
+  # spoofed value at the start of the header changes nothing.
+  forward-headers-strategy: native
+  tomcat:
+    threads:
+      max: 16
+      min-spare: 2
+    accept-count: 50
+    max-connections: 200
+
+spring:
+  task:
+    scheduling:
+      pool:
+        # Reaper, drift sweeper, delayed-job mover, schedule runner, retention and heartbeats share these.
+        size: 3
+  datasource:
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 10000   # ms (Hikari takes plain numbers)
+      idle-timeout: 300000        # ms
+  data.redis:
+    lettuce:
+      pool:
+        # Free Key Value allows 50 connections. Each worker thread holds one during BZPOPMIN.
+        max-active: 8
+        max-idle: 4
+        min-idle: 0
+        max-wait: 5s
+  jpa:
+    properties:
+      hibernate.query.plan_cache_max_size: 256
+
+management:
+  # Actuator on the main port (the host exposes only one), and only the health endpoint.
+  server:
+    port: ${PORT:10000}
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      # UP or DOWN only: no component names, versions or connection details.
+      show-details: never
+      show-components: never
+      # Spring Boot would also list its liveness/readiness groups in the body; Render needs only the status.
+      probes:
+        enabled: false
+  prometheus:
+    metrics:
+      export:
+        enabled: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+pulsecheck:
+  session:
+    # The proxy serves HTTPS only (HTTP is redirected), so the session cookie is always Secure.
+    secure-cookie: ALWAYS
+  request-log:
+    # One line per request with the client IP as the app sees it (health checks and static assets skipped).
+    enabled: true
+
+worker:
+  # Unique per instance; the fencing token keeps a restarted instance with the same id safe anyway.
+  id: ${WORKER_ID:${RENDER_INSTANCE_ID:prod-worker}}
+  concurrency: ${WORKER_CONCURRENCY:2}
+
+logging:
+  level:
+    # Startup on 0.1 CPU is slow enough without INFO noise from Hibernate's and Flyway's internals.
+    org.hibernate: WARN

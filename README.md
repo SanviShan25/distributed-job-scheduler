@@ -34,6 +34,7 @@ Features: priorities, retries with exponential backoff and jitter, a dead-letter
 - [Monitoring](#monitoring)
 - [Known limitations](#known-limitations)
 - [Running on free tiers](#running-on-free-tiers)
+- [Deploy your own](#deploy-your-own)
 
 ---
 
@@ -498,7 +499,9 @@ npm run build          # type-check + production build into web/dist
 ├── docs/DESIGN.md       design decisions
 ├── scripts/             load and fault-tolerance tests
 ├── grafana/, prometheus.yml           monitoring
-├── Dockerfile           web build → jar build → JRE image
+├── deploy/jvm-small.options   JVM settings for a 512 MB / 0.1 CPU host
+├── Dockerfile           web build → jar build → AOT cache training run → JRE image
+├── render.yaml          Render Blueprint: free web service, Postgres and Key Value
 └── docker-compose.yml   Postgres, Redis, API, workers, Prometheus, Grafana
 ```
 
@@ -535,6 +538,15 @@ Every property can be set as an environment variable using Spring's relaxed bind
 | `EMAIL_FROM` | `PulseCheck <onboarding@resend.dev>` | sender; must be on a domain verified in Resend to reach anyone but yourself |
 | `PULSECHECK_DEMO_ENABLED` | `false` | public demo: "Try the demo" gives each visitor a private sandbox for 3 hours (no emails, max 3 monitors, checks every 5 min or slower, max 20 at once) |
 | `PULSECHECK_SIGNUP_ALLOWED_EMAILS` | *(empty)* | comma-separated addresses that may sign up; empty means anyone |
+| `DATABASE_URL` | *(unset)* | `postgresql://user:password@host:port/db` as hosts like Render provide it; turned into `DB_URL`/`DB_USER`/`DB_PASSWORD` unless `DB_URL` is set |
+| `REDIS_URL` | *(unset)* | `redis://` or `rediss://` (TLS) URL, optionally with `user:password@`; overrides `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD` |
+| `RENDER_EXTERNAL_URL` | *(set by Render)* | the service's public `https://…onrender.com` address; used as `PULSECHECK_APP_BASE_URL` when that is not set |
+| `JDK_JAVA_OPTIONS` | *(unset)* | JVM options; `@/app/jvm-small.options` applies the 512 MB / 0.1 CPU settings ([deploy/jvm-small.options](deploy/jvm-small.options)) |
+
+The `prod` profile (`SPRING_PROFILES_ACTIVE=api,worker,prod`) runs the API and a worker in one process on `PORT`
+(default 10000) behind an HTTPS proxy: only `/actuator/health` (status only), no metrics or Swagger, proxy headers
+trusted from private-range peers only, always-Secure session cookie. See
+[docs/DESIGN.md](docs/DESIGN.md#production-on-one-small-instance-prod-profile).
 
 **Worker (`worker.*`)**
 
@@ -775,18 +787,158 @@ The ≈31 s matches the design: the killed worker claimed the jobs at ≈14:08:0
 
 ## Running on free tiers
 
-*To be filled in with the deployment.* What this section will cover:
+The public demo runs on [Render](https://render.com)'s free plan, defined in [`render.yaml`](render.yaml) (a
+Blueprint): **one free web service** (Docker), a **free Postgres** and a **free Key Value** (Valkey, Redis-compatible),
+with no custom domain. Render has no free background workers, so the API and a worker run **in one JVM**
+(`SPRING_PROFILES_ACTIVE=api,worker,prod`). Design details: [docs/DESIGN.md](docs/DESIGN.md#production-on-one-small-instance-prod-profile).
 
-- **Where each part runs:** the API (which also serves the web app), the worker, Postgres and Redis, and on
-  which free plans.
-- **Settings for the public demo:** `PULSECHECK_DEMO_ENABLED=true`, `PULSECHECK_SIGNUP_ALLOWED_EMAILS` (the
-  owner's address), `PULSECHECK_EMAIL_PROVIDER=resend` with `RESEND_API_KEY` and `EMAIL_FROM`,
-  `PULSECHECK_APP_BASE_URL` (the public address), `API_KEYS`, and the database and Redis connection settings.
-- **Behind the host's proxy:** the client IP for the per-IP limits (`server.forward-headers-strategy`, see
-  [Brute-force protection](docs/DESIGN.md#brute-force-protection)), and an absolute `og:image` URL for link
-  previews.
-- **Free-tier limits and what they mean for the demo:** sleeping services, database size and lifetime, and
-  how the demo caps (20 sandboxes, 3 websites each, checks every 5 minutes, 3-hour lifetime) keep within them.
-- **Checking it works:** the end-to-end tests can be pointed at the deployment with `E2E_BASE_URL`.
+```mermaid
+flowchart LR
+    gh([GitHub: main]) -- "push, CI checks pass" --> build[Render build<br/>Dockerfile: web, jar,<br/>AOT cache training]
+    build --> app
 
-# distributed-job-scheduler
+    visitor([Browser]) -- HTTPS --> proxy[Render proxy<br/>TLS, HTTP to HTTPS]
+    pinger([cron-job.org<br/>every 10 min]) -- "GET /actuator/health" --> proxy
+    proxy -- "HTTP :10000<br/>X-Forwarded-For / -Proto" --> app
+
+    subgraph app [Free web service: one JVM, 512 MB, 0.1 CPU]
+        api[API + web app<br/>sessions, CSRF, rate limits]
+        maint[Reaper, drift sweeper,<br/>mover, schedule runner]
+        worker[Worker<br/>2 job threads]
+    end
+
+    app -- "private network" --> pg[(Free Postgres<br/>1 GB, no backups,<br/>expires after 30 days)]
+    app -- "private network" --> kv[(Free Key Value<br/>25 MB, no persistence)]
+    worker -- "HTTP checks" --> sites([Monitored websites])
+    worker -- "HTTPS API" --> resend([Resend<br/>delivers to the owner only])
+```
+
+**Settings** (all in `render.yaml`; nothing secret is committed):
+
+| Variable | Value |
+|---|---|
+| `SPRING_PROFILES_ACTIVE` | `api,worker,prod` |
+| `JDK_JAVA_OPTIONS` | `@/app/jvm-small.options` (heap 160 MB, Serial GC, C1 only, …) |
+| `AOT_CACHE` | `on` (build argument; `off` is plan B, see below) |
+| `DATABASE_URL` | from the database (`postgresql://…`, converted to JDBC by the app) |
+| `REDIS_URL` | from the Key Value (`redis://…`) |
+| `API_KEYS` | generated by Render (for `/jobs` and `/schedules`) |
+| `PULSECHECK_DEMO_ENABLED` | `true` |
+| `PULSECHECK_EMAIL_PROVIDER` | `resend` |
+| `RESEND_API_KEY`, `EMAIL_FROM`, `PULSECHECK_SIGNUP_ALLOWED_EMAILS` | entered in the dashboard (`sync: false`) |
+| `PULSECHECK_APP_BASE_URL` | not set: the app uses Render's `RENDER_EXTERNAL_URL` (`https://<name>.onrender.com`) for email links, the canonical URL and `og:image` |
+
+**Free-tier limits, and how the design copes**
+
+| Limit | What it means | How PulseCheck copes |
+|---|---|---|
+| No free background workers | API and worker share one process | Separate Spring profiles, both active; the same code runs split in Compose. Worker concurrency 2. |
+| 512 MB RAM, 0.1 CPU | Little memory, very slow CPU | Measured ~300 MiB steady (peak 308 MiB). Small pools and threads; C1 only; Serial GC; AOT cache halves startup to ~2 min. One check per site may time out while the JVM warms up after a start; DOWN needs 2 failures in a row, so that never alerts. |
+| Spins down after 15 minutes without inbound traffic | While asleep, **no checks run and no alerts are sent**; the first visitor waits for a start (~2 min) | The keep-awake pinger (below). If it ever sleeps, each schedule runs **one** catch-up check on waking, not a backlog (misfire policy). Render serves `robots.txt` as "disallow all" while asleep. |
+| May be restarted at any time | ~2 minutes down | Graceful shutdown: the worker stops taking jobs and drains in-flight ones for up to 25 s; anything still running is re-queued by lease expiry (≤ 40 s). Sessions live in Key Value, so users stay logged in. |
+| 750 free instance hours per workspace per month | Always on = 720–744 h | Fits, as long as this is the workspace's only always-on free service. At the limit Render suspends free services until the next month. |
+| Key Value: 25 MB, **no persistence** (wiped on restart) | Sessions, rate-limit counters and the Redis queue can vanish | Postgres is the source of truth: the drift sweeper re-enqueues QUEUED/SCHEDULED jobs missing from Redis within ~70 s, and lease-based recovery never depends on Redis heartbeats. Users are logged out; demo visitors lose their sandbox (it is deleted when it expires). Usage is tiny (job ids, sessions, counters). `noeviction`: a full instance fails writes visibly instead of silently dropping sessions. |
+| Postgres: 1 GB, **no backups**, **expires 30 days after creation** (14-day grace, then deleted); one free database per workspace | Data is disposable; the database must be re-created monthly | The demo is designed for it: sandboxes live 3 hours, check results are kept 90 days and finished jobs 7 days, and the demo caps (20 sandboxes × 3 sites, every 5 minutes or slower: ≈ 0.2 checks/s) keep the database far below 1 GB. Schema comes from Flyway on startup. See the runbook below. |
+| No verified email domain | Resend's `onboarding@resend.dev` delivers only to the Resend account's owner | Demo mode (no emails at all in sandboxes) and `PULSECHECK_SIGNUP_ALLOWED_EMAILS` = the owner's address. |
+| Free services can't receive private-network traffic | Nothing private can scrape metrics | Prometheus, Swagger and all actuator endpoints except a status-only `/actuator/health` are off. Logs (including one line per request with the client IP) are in the Render dashboard. |
+| TLS terminated by Render's proxy | The app sees plain HTTP from the proxy | Proxy headers (`X-Forwarded-For`/`-Proto`) are trusted only from private-range peers; the client IP feeds the per-IP limits. Session cookie always `Secure`. |
+
+**Keep-awake pinger.** A free [cron-job.org](https://cron-job.org) job requests
+`https://<your-service>.onrender.com/actuator/health` every 10 minutes, so the service never reaches 15 idle minutes
+and keeps checking websites. Caveats:
+
+- It keeps the service **awake**, not **up**: Render can still restart it (about 2 minutes down), and a deploy or
+  restart is not prevented.
+- An always-on service uses ~730 of the workspace's 750 free hours per month; a second free web service in the same
+  workspace would run out.
+- The health check touches Postgres and Key Value, so the pinger doubles as a basic outage alarm: turn on
+  cron-job.org's failure notifications. It answers `503` while either is down (for example when the database has
+  expired).
+- Health requests are not written to the request log, so pinging adds no log noise.
+
+**Monthly database re-creation (runbook).** Free Postgres expires 30 days after it was created; Render emails before
+that. Only one free database may exist per workspace, so the old one must go first. About 5 minutes of downtime;
+everything in the database (accounts, monitors, history) starts again from empty.
+
+1. *(Optional)* Keep your data: in the database's access control (inbound IP rules; `render.yaml` allows none) add
+   your own IP address for a moment, then `pg_dump --no-owner "<External Database URL>" > pulsecheck.sql` (pg_dump 16
+   or newer), and remove the rule again.
+2. On the **pulsecheck-db** page, scroll to the bottom of **Info** and click **Delete Database**. The web service's
+   health check now fails; Render restarts it after 60 seconds, which is expected for these few minutes.
+3. Open the Blueprint (**Blueprints** in the dashboard) and click **Manual Sync**. Render creates a new free
+   `pulsecheck-db` and links its new connection string to the service's `DATABASE_URL`. If the service's
+   **Environment** page doesn't show it, set `DATABASE_URL` to the new database's *Internal Database URL* by hand.
+4. On the **pulsecheck** service, click **Manual Deploy → Deploy latest commit** (or **Restart service**). Flyway
+   creates the schema; the demo-cleanup schedule is created at startup.
+5. *(Optional)* restore: `psql "<new External Database URL>" < pulsecheck.sql` before step 4 (with your IP allowed),
+   or simply sign up again with the owner's address and re-add your websites.
+6. Note the new expiry date (on the database's **Info** page) in your calendar, a few days early.
+
+Key Value needs nothing: stale sessions of deleted accounts behave as logged out.
+
+**Plan B: building without the AOT cache.** If a Render build fails or takes too long in the AOT training step (it
+installs Postgres and Redis inside the build and starts the app once), set the environment variable `AOT_CACHE` to
+`off` on the service (Render passes it to the build as a build argument) and redeploy. The image is then a plain
+jar; startup on the free instance takes about 3.5 minutes instead of 2, still well inside the 15 minutes Render allows
+a new deploy to become healthy. Locally: `docker build --build-arg AOT_CACHE=off .`.
+
+**Measured locally** (2026-11-29; `docker run --memory=512m --cpus=0.1` against Postgres 16 and Redis 7 containers;
+builds with BuildKit limited to 2 CPUs / 8 GB like Render's Starter build tier, no cache):
+
+| | AOT cache `on` | `off` |
+|---|---|---|
+| Build | 186 s | 78 s |
+| Image size | 873 MB | 664 MB |
+| Healthy after start (first boot, 13 migrations) | 128–129 s | — |
+| Healthy after start (existing data) | 116 s | 217 s |
+| Memory, steady (cgroup) | ~300 MiB of 512, peak 308 MiB | — |
+
+A demo, a sign-up from a non-allowed address (`403 signup_closed`), three websites being checked, the Secure session
+cookie and the closed internals (`/actuator/prometheus`, Swagger, `/v3/api-docs` → 404; `/actuator/env` → 401;
+`/jobs` → 401 without the key) were all checked on that container.
+
+**Checking a deployment:** the end-to-end tests run against any URL with `E2E_BASE_URL`
+(`cd web && E2E_BASE_URL=https://<your-service>.onrender.com npm run e2e`).
+
+## Deploy your own
+
+You need a GitHub account with your copy of this repository, a [Render](https://render.com) account, a
+[Resend](https://resend.com) account and a [cron-job.org](https://cron-job.org) account; all are free.
+
+**1. Resend (email).**
+
+1. Sign up at resend.com with the address you want alerts at (without a verified domain, Resend delivers only to
+   this address).
+2. **API Keys → Create API Key**: name `pulsecheck`, permission **Sending access**, **Add**. Copy the key (`re_…`);
+   it is shown only once.
+
+**2. Render (the app, database and Key Value).**
+
+1. Make sure `render.yaml` is on your repository's `main` branch and CI passes there (Render deploys only commits
+   whose checks passed).
+2. In the [Render Dashboard](https://dashboard.render.com), click **New → Blueprint**.
+3. Connect GitHub if asked, then click **Connect** next to your repository.
+4. **Blueprint Name**: `pulsecheck`; **Branch**: `main`. Render reads `render.yaml` and lists what it will create:
+   the web service `pulsecheck`, the database `pulsecheck-db` and the Key Value `pulsecheck-kv`, all on the Free plan.
+5. Fill in the three values it asks for:
+   - `RESEND_API_KEY`: the key from step 1;
+   - `EMAIL_FROM`: `PulseCheck <onboarding@resend.dev>`;
+   - `PULSECHECK_SIGNUP_ALLOWED_EMAILS`: your Resend account's address.
+6. Click **Deploy Blueprint**. The first build takes a few minutes, then the service needs about 2 minutes to start;
+   it is live when its **Events** show the deploy as live and the dashboard shows its URL
+   (`https://pulsecheck-xxxx.onrender.com`).
+7. Open the URL: **Try the demo**, or **Sign up** with your address and confirm the email.
+
+`sync: false` values are asked for only when the Blueprint is first created; change them later on the service's
+**Environment** page. The generated `API_KEYS` value is there too, if you want to use the `/jobs` API.
+
+**3. cron-job.org (keep it awake).**
+
+1. Sign up at cron-job.org and confirm your email.
+2. **Cronjobs → Create cronjob**.
+3. **Title** `PulseCheck keep-awake`; **URL** `https://pulsecheck-xxxx.onrender.com/actuator/health`.
+4. **Execution schedule**: **Every 10 minutes**.
+5. Under notifications, turn on emails for failed executions (an outage alarm for free), then **Create**.
+6. After a few runs its history should show `200 OK`.
+
+**4. Every month:** re-create the database ([runbook](#running-on-free-tiers)) before the date on its **Info** page.

@@ -39,12 +39,30 @@ export function usePageTitle(
     setMeta('meta[name="description"]', description ?? DEFAULT_DESCRIPTION);
     setMeta('meta[property="og:title"]', fullTitle);
     setMeta('meta[property="og:description"]', description ?? DEFAULT_DESCRIPTION);
-    const url = window.location.origin + window.location.pathname;
+    const origin = siteOrigin();
+    const url = origin + window.location.pathname;
     upsert("link", "rel", "canonical", "href", url);
     upsert("meta", "property", "og:url", "content", url);
     // Open Graph wants an absolute image URL; index.html can only say "/og-image.png".
-    upsert("meta", "property", "og:image", "content", `${window.location.origin}/og-image.png`);
+    upsert("meta", "property", "og:image", "content", `${origin}/og-image.png`);
   }, [title, description]);
+}
+
+/**
+ * The site's public origin. The server writes it into index.html's canonical link at runtime (from its configured
+ * public address), which can differ from the address in the browser, e.g. behind a proxy or on a second host
+ * name. Without that (Vite's dev server), it is this page's own origin.
+ */
+export function siteOrigin(): string {
+  const href = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href;
+  if (href) {
+    try {
+      return new URL(href).origin;
+    } catch {
+      // fall through
+    }
+  }
+  return window.location.origin;
 }
 
 function upsert(tag: "link" | "meta", key: string, value: string, attr: string, content: string) {

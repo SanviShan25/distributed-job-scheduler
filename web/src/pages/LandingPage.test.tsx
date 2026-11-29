@@ -1,8 +1,8 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fakeBackend, json, noContent } from "../test/fakeBackend";
-import { demoVisitor, loggedOut, renderApp } from "../test/renderApp";
+import { demoNow, demoVisitor, loggedOut, renderApp } from "../test/renderApp";
 
 const demoOn = () => json(200, { demoEnabled: true, signupOpen: false });
 const demoOff = () => json(200, { demoEnabled: false, signupOpen: true });
@@ -86,6 +86,12 @@ describe("LandingPage", () => {
   });
 
   it("Try the demo starts a private demo and opens the dashboard", async () => {
+    // The fixture's demo expires at a fixed time; without this the test fails once that time has passed.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(demoNow);
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     let demoStarted = false;
     const backend = fakeBackend({
       "GET /api/auth/me": () => (demoStarted ? json(200, demoVisitor) : noContent()),
